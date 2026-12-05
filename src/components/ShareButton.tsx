@@ -8,6 +8,47 @@ interface ShareButtonProps {
   variant?: 'card' | 'inline';
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 非 HTTPS 或 Windows 浏览器可能拒绝 Clipboard API，继续使用兼容方案
+    }
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
+    textarea.style.width = '1px';
+    textarea.style.height = '1px';
+    textarea.style.padding = '0';
+    textarea.style.border = 'none';
+    textarea.style.outline = 'none';
+    textarea.style.boxShadow = 'none';
+    textarea.style.background = 'transparent';
+    textarea.style.opacity = '0';
+
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+
+    const copied = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
 export default function ShareButton({ sessionId, variant = 'card' }: ShareButtonProps) {
   const [copied, setCopied] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
@@ -17,12 +58,19 @@ export default function ShareButton({ sessionId, variant = 'card' }: ShareButton
   }, [sessionId]);
 
   const copyToClipboard = async () => {
-    try {
-      await navigator.clipboard.writeText(shareUrl);
+    const url =
+      shareUrl ||
+      (typeof window !== 'undefined'
+        ? `${window.location.origin}/editor/${sessionId}`
+        : '');
+
+    const success = await copyTextToClipboard(url);
+
+    if (success) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (error) {
-      console.error('Failed to copy:', error);
+    } else {
+      window.prompt('无法自动复制，请手动复制以下链接：', url);
     }
   };
 
