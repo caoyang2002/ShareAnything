@@ -1,5 +1,11 @@
 import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
+import {
+  applySessionUpdate,
+  cleanupYjsDocs,
+  getSessionDoc,
+  getSessionStateUpdate,
+} from "./yjs-server";
 import { SocketMessage } from "@/types";
 
 let wss: WebSocketServer | null = null;
@@ -39,6 +45,12 @@ export function initializeWebSocketServer() {
             break;
           case "content-change":
             handleContentChange(message);
+            break;
+          case "yjs-state":
+            handleYjsState(message);
+            break;
+          case "yjs-update":
+            handleYjsUpdate(message);
             break;
           case "cursor-change":
             handleCursorChange(message);
@@ -83,12 +95,22 @@ export function initializeWebSocketServer() {
       addClientToSession(message.sessionId, ws);
       storage.addUser(message.sessionId, message.user);
 
-      // 发送当前内容给新用户
+      // 发送当前内容给新用户（保留旧协议兼容）
       ws.send(
         JSON.stringify({
           type: "content-change",
           sessionId: message.sessionId,
           content: session.content,
+        })
+      );
+
+      // 发送 Yjs 文档状态，用于协同编辑
+      getSessionDoc(message.sessionId);
+      ws.send(
+        JSON.stringify({
+          type: "yjs-state",
+          sessionId: message.sessionId,
+          update: getSessionStateUpdate(message.sessionId),
         })
       );
 
@@ -136,6 +158,34 @@ export function initializeWebSocketServer() {
       broadcastToSession(message.sessionId, message, ws);
     }
 
+    function handleYjsState(message: SocketMessage) {
+      if (!message.sessionId) return;
+
+      ws.send(
+        JSON.stringify({
+          type: "yjs-state",
+          sessionId: message.sessionId,
+          update: getSessionStateUpdate(message.sessionId),
+        })
+      );
+    }
+
+    function handleYjsUpdate(message: SocketMessage) {
+      if (!message.sessionId || !message.update) return;
+
+      if (applySessionUpdate(message.sessionId, message.update)) {
+        broadcastToSession(
+          message.sessionId,
+          {
+            type: "yjs-update",
+            sessionId: message.sessionId,
+            update: message.update,
+          },
+          ws
+        );
+      }
+    }
+
     function handleCursorChange(message: SocketMessage) {
       if (!message.sessionId || !message.userId || !message.cursor) return;
 
@@ -175,6 +225,7 @@ export function initializeWebSocketServer() {
   // 定期清理
   setInterval(() => {
     storage.cleanup();
+    cleanupYjsDocs();
   }, 60000); // 每分钟清理一次
 
   return wss;

@@ -36,6 +36,8 @@ export interface SocketMessage {
     | 'join'
     | 'leave'
     | 'content-change'
+    | 'yjs-state'
+    | 'yjs-update'
     | 'cursor-change'
     | 'user-update'
     | 'user-list-update'
@@ -47,6 +49,7 @@ export interface SocketMessage {
   user?: User;
   users?: User[];
   content?: string;
+  update?: string;
   cursor?: {
     line: number;
     column: number;

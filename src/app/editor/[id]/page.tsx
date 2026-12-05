@@ -3,12 +3,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { v4 as uuidv4 } from "uuid";
+import * as Y from "yjs";
 import { Code, Wifi, WifiOff } from "lucide-react";
 import CodeEditor from "@/components/CodeEditor";
 import UserList from "@/components/UserList";
 import ShareButton from "@/components/ShareButton";
 import FileGallery from "@/components/FileGallery";
 import { User, SocketMessage, SharedFile } from "@/types";
+import {
+  REMOTE_EDIT_ORIGIN,
+  base64ToUpdate,
+  updateToBase64,
+} from "@/lib/collab";
 
 const USER_COLORS = [
   "#FF6B6B",
@@ -25,13 +31,17 @@ export default function EditorPage() {
   const params = useParams();
   const sessionId = params.id as string;
 
-  const [content, setContent] = useState("");
+  const [yDoc] = useState(() => new Y.Doc());
+  const yText = yDoc.getText("content");
   const [users, setUsers] = useState<User[]>([]);
   const [files, setFiles] = useState<SharedFile[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [language, setLanguage] = useState("javascript");
   const socketRef = useRef<WebSocket | null>(null);
+  const cursorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCursorRef = useRef<{ line: number; column: number } | null>(null);
+  const lastCursorRef = useRef<string>("");
 
   // 初始化用户
   useEffect(() => {
@@ -50,9 +60,18 @@ export default function EditorPage() {
   // 处理 WebSocket 消息
   const handleWebSocketMessage = useCallback((message: SocketMessage) => {
     switch (message.type) {
-      case "content-change":
-        if (message.content !== undefined) {
-          setContent(message.content);
+      case "yjs-state":
+      case "yjs-update":
+        if (message.update) {
+          try {
+            Y.applyUpdate(
+              yDoc,
+              base64ToUpdate(message.update),
+              REMOTE_EDIT_ORIGIN
+            );
+          } catch (error) {
+            console.error("无法应用协同编辑更新:", error);
+          }
         }
         break;
       case "user-update":
@@ -88,7 +107,7 @@ export default function EditorPage() {
         }
         break;
     }
-  }, []);
+  }, [yDoc]);
 
   // 连接 WebSocket
   useEffect(() => {
@@ -116,6 +135,16 @@ export default function EditorPage() {
           user: currentUser,
         };
         socket?.send(JSON.stringify(joinMessage));
+
+        // 合并本地状态，兼容断线重连时尚未发送的编辑
+        const localState = Y.encodeStateAsUpdate(yDoc);
+        socket?.send(
+          JSON.stringify({
+            type: "yjs-update",
+            sessionId,
+            update: updateToBase64(localState),
+          })
+        );
       };
 
       socket.onmessage = (event) => {
@@ -167,40 +196,67 @@ export default function EditorPage() {
       }
       socketRef.current = null;
     };
-  }, [currentUser, sessionId, handleWebSocketMessage]);
+  }, [currentUser, sessionId, handleWebSocketMessage, yDoc]);
 
-  const handleContentChange = useCallback(
-    (newContent: string) => {
-      setContent(newContent);
+  // 本地 Yjs 文档变化 -> 发送增量更新
+  useEffect(() => {
+    const handleUpdate = (update: Uint8Array, origin: unknown) => {
+      if (origin === REMOTE_EDIT_ORIGIN) return;
 
       const ws = socketRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
-        const message: SocketMessage = {
-          type: "content-change",
-          sessionId,
-          content: newContent,
-        };
-        ws.send(JSON.stringify(message));
+        ws.send(
+          JSON.stringify({
+            type: "yjs-update",
+            sessionId,
+            update: updateToBase64(update),
+          } satisfies SocketMessage)
+        );
       }
-    },
-    [sessionId]
-  );
+    };
+
+    yDoc.on("update", handleUpdate);
+    return () => yDoc.off("update", handleUpdate);
+  }, [yDoc, sessionId]);
 
   const handleCursorChange = useCallback(
     (line: number, column: number) => {
-      const ws = socketRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN && currentUser) {
-        const message: SocketMessage = {
-          type: "cursor-change",
-          sessionId,
-          userId: currentUser.id,
-          cursor: { line, column },
-        };
-        ws.send(JSON.stringify(message));
-      }
+      const cursorKey = `${line}:${column}`;
+      if (lastCursorRef.current === cursorKey) return;
+
+      pendingCursorRef.current = { line, column };
+      if (cursorTimerRef.current) return;
+
+      cursorTimerRef.current = setTimeout(() => {
+        cursorTimerRef.current = null;
+        const pending = pendingCursorRef.current;
+        const ws = socketRef.current;
+
+        if (
+          pending &&
+          ws &&
+          ws.readyState === WebSocket.OPEN &&
+          currentUser
+        ) {
+          const message: SocketMessage = {
+            type: "cursor-change",
+            sessionId,
+            userId: currentUser.id,
+            cursor: pending,
+          };
+          lastCursorRef.current = `${pending.line}:${pending.column}`;
+          ws.send(JSON.stringify(message));
+        }
+      }, 80);
     },
     [currentUser, sessionId]
   );
+
+  useEffect(() => {
+    return () => {
+      if (cursorTimerRef.current) clearTimeout(cursorTimerRef.current);
+    };
+  }, []);
 
   const handleFileUpload = useCallback(
     (file: SharedFile) => {
@@ -331,8 +387,7 @@ export default function EditorPage() {
 
             <div className="min-h-0 flex-1 overflow-hidden rounded-2xl shadow-sm">
               <CodeEditor
-                value={content}
-                onChange={handleContentChange}
+                yText={yText}
                 onCursorChange={handleCursorChange}
                 language={language}
                 users={otherUsers}
