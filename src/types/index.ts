@@ -32,10 +32,20 @@ export interface CodeSession {
 }
 
 export interface SocketMessage {
-  type: 'join' | 'leave' | 'content-change' | 'cursor-change' | 'user-update' | 'file-upload' | 'file-delete' | 'file-list-update';
+  type:
+    | 'join'
+    | 'leave'
+    | 'content-change'
+    | 'cursor-change'
+    | 'user-update'
+    | 'user-list-update'
+    | 'file-upload'
+    | 'file-delete'
+    | 'file-list-update';
   sessionId: string;
   userId?: string;
   user?: User;
+  users?: User[];
   content?: string;
   cursor?: {
     line: number;

@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { v4 as uuidv4 } from "uuid";
+import { Code, Wifi, WifiOff } from "lucide-react";
 import CodeEditor from "@/components/CodeEditor";
 import UserList from "@/components/UserList";
 import ShareButton from "@/components/ShareButton";
-import FileManager from "@/components/FileManager";
+import FileGallery from "@/components/FileGallery";
 import { User, SocketMessage, SharedFile } from "@/types";
-import { projectHmrEvents } from "next/dist/build/swc/generated-native";
 
 const USER_COLORS = [
   "#FF6B6B",
@@ -29,9 +29,9 @@ export default function EditorPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [files, setFiles] = useState<SharedFile[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [ws, setWs] = useState<WebSocket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [language, setLanguage] = useState("javascript");
+  const socketRef = useRef<WebSocket | null>(null);
 
   // 初始化用户
   useEffect(() => {
@@ -40,98 +40,15 @@ export default function EditorPage() {
     const userColor =
       USER_COLORS[Math.floor(Math.random() * USER_COLORS.length)];
 
-    const user: User = {
+    setCurrentUser({
       id: userId,
       name: userName,
       color: userColor,
-    };
-
-    setCurrentUser(user);
+    });
   }, []);
 
-  // 连接 WebSocket
-  useEffect(() => {
-    if (!currentUser) return;
-
-    const connectWebSocket = () => {
-      // if (process.env.NODE_ENV == 'production') {
-      //   console.log("[Editor page] 配置生产模式端口中")
-      //   if (process.env.NEXT_PUBLIC_SERVER_IP === undefined) {
-      //     console.log("SERVER_IP 未配置: ",process.env.NEXT_PUBLIC_SERVER_IP)
-      //     return ;
-      //   }
-      //   if (process.env.NEXT_PUBLIC_WEB_PORT === undefined){
-      //     console.log("WEB_PORT 未配置")
-      //     return;
-      //   }
-      //   if (process.env.NEXT_PUBLIC_WS_PORT === undefined){
-      //     console.log("ES_PORT 未配置")
-      //     return;
-      //   }
-      // }
-      const ip = window.location.hostname;
-      // const port = window.location.port
-
-      // const ip = process.env.NEXT_PUBLIC_SERVER_IP;
-      console.log("Server IP:", ip);
-      const port = process.env.NEXT_PUBLIC_WS_PORT;
-      console.log("Web Socket PORT:", port);
-      console.log("[Editor page] 配置完成");
-
-      const websocket = new WebSocket(`ws://${ip}:${port}`); // 修改这个 ip
-
-      websocket.onopen = () => {
-        setIsConnected(true);
-        setWs(websocket);
-
-        // 加入会话
-        const joinMessage: SocketMessage = {
-          type: "join",
-          sessionId,
-          user: currentUser,
-        };
-        websocket.send(JSON.stringify(joinMessage));
-      };
-
-      websocket.onmessage = (event) => {
-        try {
-          const message: SocketMessage = JSON.parse(event.data);
-          handleWebSocketMessage(message);
-        } catch (error) {
-          console.error("Error parsing message:", error);
-        }
-      };
-
-      websocket.onclose = () => {
-        setIsConnected(false);
-        setWs(null);
-
-        const web_port: number = Number(process.env.NEXT_PUBLIC_WEB_PORT);
-        // 尝试重连
-        setTimeout(connectWebSocket, web_port);
-      };
-
-      websocket.onerror = (error) => {
-        console.error("WebSocket error:", error);
-      };
-    };
-
-    connectWebSocket();
-
-    return () => {
-      if (ws) {
-        const leaveMessage: SocketMessage = {
-          type: "leave",
-          sessionId,
-          userId: currentUser.id,
-        };
-        ws.send(JSON.stringify(leaveMessage));
-        ws.close();
-      }
-    };
-  }, [currentUser, sessionId]);
-
-  const handleWebSocketMessage = (message: SocketMessage) => {
+  // 处理 WebSocket 消息
+  const handleWebSocketMessage = useCallback((message: SocketMessage) => {
     switch (message.type) {
       case "content-change":
         if (message.content !== undefined) {
@@ -145,6 +62,9 @@ export default function EditorPage() {
             return [...filtered, message.user!];
           });
         }
+        break;
+      case "user-list-update":
+        setUsers(message.users || []);
         break;
       case "leave":
         if (message.userId) {
@@ -168,13 +88,93 @@ export default function EditorPage() {
         }
         break;
     }
-  };
+  }, []);
+
+  // 连接 WebSocket
+  useEffect(() => {
+    if (!currentUser) return;
+
+    let mounted = true;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let socket: WebSocket | null = null;
+
+    const connectWebSocket = () => {
+      if (!mounted) return;
+
+      const ip = window.location.hostname;
+      const port = process.env.NEXT_PUBLIC_WS_PORT || "3457";
+      socket = new WebSocket(`ws://${ip}:${port}`);
+      socketRef.current = socket;
+
+      socket.onopen = () => {
+        if (!mounted) return;
+        setIsConnected(true);
+
+        const joinMessage: SocketMessage = {
+          type: "join",
+          sessionId,
+          user: currentUser,
+        };
+        socket?.send(JSON.stringify(joinMessage));
+      };
+
+      socket.onmessage = (event) => {
+        try {
+          const message: SocketMessage = JSON.parse(event.data);
+          handleWebSocketMessage(message);
+        } catch (error) {
+          console.error("Error parsing message:", error);
+        }
+      };
+
+      socket.onclose = () => {
+        if (!mounted) return;
+        setIsConnected(false);
+        socketRef.current = null;
+        reconnectTimer = setTimeout(connectWebSocket, 2000);
+      };
+
+      socket.onerror = (error) => {
+        console.error("WebSocket error:", error);
+      };
+    };
+
+    const startConnection = async () => {
+      try {
+        await fetch('/api/socket');
+      } catch (error) {
+        console.warn('WebSocket server initialization failed:', error);
+      }
+      if (mounted) {
+        connectWebSocket();
+      }
+    };
+
+    void startConnection();
+
+    return () => {
+      mounted = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        const leaveMessage: SocketMessage = {
+          type: "leave",
+          sessionId,
+          userId: currentUser.id,
+        };
+        socket.send(JSON.stringify(leaveMessage));
+        socket.close();
+      }
+      socketRef.current = null;
+    };
+  }, [currentUser, sessionId, handleWebSocketMessage]);
 
   const handleContentChange = useCallback(
     (newContent: string) => {
       setContent(newContent);
 
-      if (ws && isConnected) {
+      const ws = socketRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
         const message: SocketMessage = {
           type: "content-change",
           sessionId,
@@ -183,12 +183,13 @@ export default function EditorPage() {
         ws.send(JSON.stringify(message));
       }
     },
-    [ws, isConnected, sessionId]
+    [sessionId]
   );
 
   const handleCursorChange = useCallback(
     (line: number, column: number) => {
-      if (ws && isConnected && currentUser) {
+      const ws = socketRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && currentUser) {
         const message: SocketMessage = {
           type: "cursor-change",
           sessionId,
@@ -198,26 +199,30 @@ export default function EditorPage() {
         ws.send(JSON.stringify(message));
       }
     },
-    [ws, isConnected, currentUser, sessionId]
+    [currentUser, sessionId]
   );
 
   const handleFileUpload = useCallback(
     (file: SharedFile) => {
-      if (ws && isConnected) {
+      const ws = socketRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
         const message: SocketMessage = {
           type: "file-upload",
           sessionId,
           file,
         };
         ws.send(JSON.stringify(message));
+      } else {
+        alert("尚未连接到共享会话，请稍后再试");
       }
     },
-    [ws, isConnected, sessionId]
+    [sessionId]
   );
 
   const handleFileDelete = useCallback(
     (fileId: string) => {
-      if (ws && isConnected) {
+      const ws = socketRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
         const message: SocketMessage = {
           type: "file-delete",
           sessionId,
@@ -226,86 +231,126 @@ export default function EditorPage() {
         ws.send(JSON.stringify(message));
       }
     },
-    [ws, isConnected, sessionId]
+    [sessionId]
   );
 
   if (!currentUser) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <div className="flex min-h-screen items-center justify-center bg-slate-100">
         <div className="text-center">
-          <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600">初始化中...</p>
+          <div className="mx-auto h-12 w-12 animate-spin rounded-full border-b-2 border-blue-600" />
+          <p className="mt-4 text-sm text-slate-500">初始化中...</p>
         </div>
       </div>
     );
   }
 
+  const otherUsers = users.filter((user) => user.id !== currentUser.id);
+
   return (
-    <div className="min-h-screen bg-gray-100">
-      <div className="container mx-auto p-4">
-        {/* 头部 */}
-        <div className="mb-4 flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900">同步共享编辑器</h1>
-            <p className="text-sm text-gray-600">
-              会话 ID: {sessionId}
-              {isConnected ? (
-                <span className="ml-2 text-green-600">● 已连接</span>
-              ) : (
-                <span className="ml-2 text-red-600">● 连接中...</span>
-              )}
-            </p>
+    <div className="min-h-screen bg-slate-100 text-slate-900">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
+        <div className="mx-auto flex max-w-[1680px] items-center justify-between gap-3 px-3 py-2.5 lg:px-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-sm">
+              <Code className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-semibold leading-tight text-slate-900">
+                Share Anything
+              </h1>
+              <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
+                <span className="truncate">会话 {sessionId.slice(0, 8)}</span>
+                {isConnected ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-600">
+                    <Wifi className="h-3 w-3" /> 已连接
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-1.5 py-0.5 font-medium text-rose-600">
+                    <WifiOff className="h-3 w-3" /> 连接中
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
 
-          <div className="flex items-center gap-4">
-            <select
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-              className="p-2 border border-gray-300 rounded-md"
-            >
-              <option value="javascript">JavaScript</option>
-              <option value="typescript">TypeScript</option>
-              <option value="python">Python</option>
-              <option value="java">Java</option>
-              <option value="cpp">C++</option>
-              <option value="go">Go</option>
-              <option value="rust">Rust</option>
-              <option value="html">HTML</option>
-              <option value="css">CSS</option>
-            </select>
+          <div className="flex shrink-0 items-center gap-2">
+            <label className="hidden items-center gap-1.5 text-xs text-slate-500 sm:flex">
+              <span className="hidden md:inline">语言</span>
+              <select
+                value={language}
+                onChange={(event) => setLanguage(event.target.value)}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 shadow-sm outline-none transition focus:border-blue-400"
+              >
+                <option value="javascript">JavaScript</option>
+                <option value="typescript">TypeScript</option>
+                <option value="python">Python</option>
+                <option value="java">Java</option>
+                <option value="cpp">C++</option>
+                <option value="go">Go</option>
+                <option value="rust">Rust</option>
+                <option value="html">HTML</option>
+                <option value="css">CSS</option>
+              </select>
+            </label>
+            <ShareButton sessionId={sessionId} variant="inline" />
           </div>
         </div>
+      </header>
 
-        {/* 主要内容 */}
-        <div className="grid grid-cols-12 gap-4 h-[calc(100vh-200px)]">
-          {/* 编辑器 */}
-          <div className="col-span-8">
-            <CodeEditor
-              value={content}
-              onChange={handleContentChange}
-              onCursorChange={handleCursorChange}
-              language={language}
-              users={users.filter((u) => u.id !== currentUser.id)}
-              readOnly={!isConnected}
-            />
-          </div>
-
-          {/* 侧边栏 */}
-          <div className="col-span-4 space-y-4 overflow-y-auto">
-            <ShareButton sessionId={sessionId} />
-            <UserList
-              users={[currentUser, ...users]}
-              currentUserId={currentUser.id}
-            />
-            <FileManager
+      <main className="mx-auto max-w-[1680px] px-3 py-3 lg:px-5 lg:py-4">
+        <div className="grid grid-cols-1 gap-4 lg:h-[calc(100vh-88px)] lg:grid-cols-12">
+          {/* 左侧：文件瀑布流 + 分类筛选 */}
+          <div className="h-[72vh] min-h-0 lg:col-span-5 lg:h-auto">
+            <FileGallery
               files={files}
               onFileUpload={handleFileUpload}
               onFileDelete={handleFileDelete}
               currentUserId={currentUser.id}
             />
           </div>
+
+          {/* 中间：协作编辑器 */}
+          <section className="flex min-h-[440px] flex-col gap-3 lg:col-span-4 lg:min-h-0">
+            <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+              <div className="flex items-center gap-2">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                  <Code className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">协作编辑器</h2>
+                  <p className="text-xs text-slate-400">
+                    {isConnected ? "实时同步中" : "等待连接"}
+                  </p>
+                </div>
+              </div>
+              <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                {language}
+              </span>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-hidden rounded-2xl shadow-sm">
+              <CodeEditor
+                value={content}
+                onChange={handleContentChange}
+                onCursorChange={handleCursorChange}
+                language={language}
+                users={otherUsers}
+                readOnly={!isConnected}
+              />
+            </div>
+          </section>
+
+          {/* 右侧：在线用户 */}
+          <div className="min-h-0 lg:col-span-3">
+            <UserList
+              users={[currentUser, ...otherUsers]}
+              currentUserId={currentUser.id}
+              className="h-full"
+            />
+          </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

@@ -1,13 +1,13 @@
-import { WebSocketServer } from "ws";
+import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
 import { SocketMessage } from "@/types";
-import { exit } from "process";
 
 let wss: WebSocketServer | null = null;
+const sessionClients = new Map<string, Set<WebSocket>>();
 
 export function initializeWebSocketServer() {
   if (wss) return wss;
-  // 检查环境变量
+
   if (process.env.NODE_ENV == "production") {
     console.log("[Socket Server] 生产模式");
     if (process.env.NEXT_PUBLIC_WS_PORT === undefined) {
@@ -22,7 +22,7 @@ export function initializeWebSocketServer() {
 
   wss = new WebSocketServer({ port: ws_port });
 
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws: WebSocket) => {
     let currentSessionId: string | null = null;
     let currentUserId: string | null = null;
 
@@ -32,7 +32,7 @@ export function initializeWebSocketServer() {
 
         switch (message.type) {
           case "join":
-            handleJoin(ws, message);
+            handleJoin(message);
             break;
           case "leave":
             handleLeave(message);
@@ -56,6 +56,9 @@ export function initializeWebSocketServer() {
     });
 
     ws.on("close", () => {
+      if (currentSessionId) {
+        removeClientFromSession(currentSessionId, ws);
+      }
       if (currentSessionId && currentUserId) {
         storage.removeUser(currentSessionId, currentUserId);
         broadcastToSession(currentSessionId, {
@@ -66,7 +69,7 @@ export function initializeWebSocketServer() {
       }
     });
 
-    function handleJoin(ws: any, message: SocketMessage) {
+    function handleJoin(message: SocketMessage) {
       if (!message.sessionId || !message.user) return;
 
       currentSessionId = message.sessionId;
@@ -77,6 +80,7 @@ export function initializeWebSocketServer() {
         session = storage.createSession(message.sessionId);
       }
 
+      addClientToSession(message.sessionId, ws);
       storage.addUser(message.sessionId, message.user);
 
       // 发送当前内容给新用户
@@ -89,12 +93,20 @@ export function initializeWebSocketServer() {
       );
 
       // 发送当前文件列表给新用户
-      const files = storage.getFiles(message.sessionId);
       ws.send(
         JSON.stringify({
           type: "file-list-update",
           sessionId: message.sessionId,
-          files: files,
+          files: storage.getFiles(message.sessionId),
+        })
+      );
+
+      // 发送当前在线用户列表给新用户
+      ws.send(
+        JSON.stringify({
+          type: "user-list-update",
+          sessionId: message.sessionId,
+          users: storage.getUsers(message.sessionId),
         })
       );
 
@@ -140,12 +152,10 @@ export function initializeWebSocketServer() {
 
       storage.addFile(message.sessionId, message.file);
 
-      // 广播文件上传给所有用户
-      const files = storage.getFiles(message.sessionId);
       broadcastToSession(message.sessionId, {
         type: "file-list-update",
         sessionId: message.sessionId,
-        files: files,
+        files: storage.getFiles(message.sessionId),
       });
     }
 
@@ -154,12 +164,10 @@ export function initializeWebSocketServer() {
 
       storage.removeFile(message.sessionId, message.fileId);
 
-      // 广播文件删除给所有用户
-      const files = storage.getFiles(message.sessionId);
       broadcastToSession(message.sessionId, {
         type: "file-list-update",
         sessionId: message.sessionId,
-        files: files,
+        files: storage.getFiles(message.sessionId),
       });
     }
   });
@@ -172,18 +180,33 @@ export function initializeWebSocketServer() {
   return wss;
 }
 
+function addClientToSession(sessionId: string, ws: WebSocket) {
+  const clients = sessionClients.get(sessionId) || new Set<WebSocket>();
+  clients.add(ws);
+  sessionClients.set(sessionId, clients);
+}
+
+function removeClientFromSession(sessionId: string, ws: WebSocket) {
+  const clients = sessionClients.get(sessionId);
+  if (!clients) return;
+  clients.delete(ws);
+  if (clients.size === 0) {
+    sessionClients.delete(sessionId);
+  }
+}
+
 function broadcastToSession(
   sessionId: string,
   message: SocketMessage,
-  excludeWs?: any
+  excludeWs?: WebSocket
 ) {
-  if (!wss) return;
+  const clients = sessionClients.get(sessionId);
+  if (!clients) return;
 
   const messageStr = JSON.stringify(message);
 
-  wss.clients.forEach((client) => {
-    if (client !== excludeWs && client.readyState === client.OPEN) {
-      // 这里需要根据实际情况判断客户端是否属于该会话
+  clients.forEach((client) => {
+    if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
       client.send(messageStr);
     }
   });

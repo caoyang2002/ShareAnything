@@ -51,6 +51,14 @@ console.log(fibonacci(10));`,
     return false;
   }
 
+  getUsers(sessionId: string): User[] {
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      return Array.from(session.users.values());
+    }
+    return [];
+  }
+
   removeUser(sessionId: string, userId: string): boolean {
     const session = this.sessions.get(sessionId);
     if (session) {

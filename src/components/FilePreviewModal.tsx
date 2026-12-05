@@ -4,6 +4,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { SharedFile } from '@/types';
 import PdfPreview from '@/components/PdfPreview';
+import MarkdownPreview from '@/components/MarkdownPreview';
 import { 
   X, Eye, Code, FileText, Image as ImageIcon, 
   Music, Video, Table, Binary, Hash, Download,
@@ -16,7 +17,7 @@ interface FilePreviewModalProps {
   onDownload: (file: SharedFile) => void;
 }
 
-type PreviewMode = 'auto' | 'text' | 'hex' | 'binary' | 'image' | 'audio' | 'video' | 'pdf' | 'csv' | 'json' | 'xml';
+type PreviewMode = 'auto' | 'text' | 'markdown' | 'document' | 'hex' | 'binary' | 'image' | 'audio' | 'video' | 'pdf' | 'csv' | 'json' | 'xml';
 
 export default function FilePreviewModal({ file, onClose, onDownload }: FilePreviewModalProps) {
   const [previewMode, setPreviewMode] = useState<PreviewMode>('auto');
@@ -41,9 +42,25 @@ export default function FilePreviewModal({ file, onClose, onDownload }: FilePrev
 
   // 🎯 自动选择预览模式
   const getAutoPreviewMode = (ext: string, mimeType: string): PreviewMode => {
-    // PDF 类型 - 新增
+    // PDF 类型
     if (ext === 'pdf' || mimeType === 'application/pdf') {
       return 'pdf';
+    }
+
+    // Markdown
+    if (
+      ['md', 'markdown', 'mdx', 'rmd'].includes(ext) ||
+      mimeType === 'text/markdown' ||
+      /^readme(\.(md|markdown|txt))?$/i.test(file?.name || '')
+    ) {
+      return 'markdown';
+    }
+
+    // Word / 演示文稿等文档（暂不支持在线渲染）
+    if (
+      ['doc', 'docx', 'odt', 'rtf', 'pages', 'ppt', 'pptx', 'odp', 'key'].includes(ext)
+    ) {
+      return 'document';
     }
     
     // 图片类型
@@ -178,6 +195,8 @@ export default function FilePreviewModal({ file, onClose, onDownload }: FilePrev
     const modes: { key: PreviewMode; label: string; icon: any }[] = [
       { key: 'auto', label: '自动', icon: Eye },
       { key: 'text', label: '文本', icon: FileText },
+      { key: 'markdown', label: 'Markdown', icon: FileText },
+      { key: 'document', label: '文档', icon: FileIcon },
       { key: 'hex', label: '十六进制', icon: Hash },
       { key: 'binary', label: '二进制', icon: Binary },
       { key: 'image', label: '图片', icon: ImageIcon },
@@ -329,6 +348,40 @@ export default function FilePreviewModal({ file, onClose, onDownload }: FilePrev
     </div>
   );
 
+  // 📝 Markdown 预览
+  const MarkdownPreviewView = ({ file }: { file: SharedFile }) => (
+    <div className="relative">
+      <button
+        onClick={() => copyToClipboard(file.content)}
+        className="absolute right-2 top-2 z-10 rounded bg-gray-200 p-1 hover:bg-gray-300"
+        title="复制 Markdown 源码"
+      >
+        <Copy className="w-4 h-4" />
+      </button>
+      <div className="max-h-[65vh] overflow-auto rounded-lg border border-gray-200 bg-white p-6">
+        <MarkdownPreview content={file.content} />
+      </div>
+    </div>
+  );
+
+  // 📄 不支持在线渲染的文档
+  const DocumentPreview = ({ file }: { file: SharedFile }) => (
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-gray-50 px-6 py-12 text-center">
+      <FileText className="mb-3 h-14 w-14 text-gray-400" />
+      <p className="text-base font-medium text-gray-700">{file.name}</p>
+      <p className="mt-1 text-sm text-gray-500">
+        该文档格式暂不支持在线预览，请下载后使用本地应用打开。
+      </p>
+      <button
+        onClick={() => onDownload(file)}
+        className="mt-5 flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white transition-colors hover:bg-blue-700"
+      >
+        <Download className="h-4 w-4" />
+        下载文件
+      </button>
+    </div>
+  );
+
   // 📄 文本预览
   const TextPreview = ({ file }: { file: SharedFile }) => (
     <div className="relative">
@@ -371,6 +424,10 @@ export default function FilePreviewModal({ file, onClose, onDownload }: FilePrev
             onDownload={() => onDownload(file)}
           />
         );
+      case 'markdown':
+        return <MarkdownPreviewView file={file} />;
+      case 'document':
+        return <DocumentPreview file={file} />;
       case 'csv':
         return <CsvPreview />;
       case 'json':
